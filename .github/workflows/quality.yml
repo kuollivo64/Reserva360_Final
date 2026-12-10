@@ -11,10 +11,28 @@ permissions:
   contents: read
 
 jobs:
-  quality:
-    name: Validación y pruebas de Reserva360
+  suite:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: validacion
+            name: Validación de código
+          - id: integracion
+            name: Pruebas de integración
+            script: test:integration
+          - id: contratos
+            name: Contratos con Pact
+            script: test:contract
+          - id: ui
+            name: UI con Playwright
+            script: test:ui
+          - id: smoke
+            name: Smoke de rendimiento con k6
 
     steps:
       - name: Descargar repositorio
@@ -26,43 +44,41 @@ jobs:
           node-version: '24'
           cache: npm
 
-      - name: Preparar carpeta de evidencias
-        run: mkdir -p evidencias/ci
-
       - name: Instalar dependencias
         run: npm ci
 
-      - name: Validar código de la aplicación
+      - name: Preparar evidencias
+        run: mkdir -p evidencias/ci
+
+      - name: Validar sintaxis
+        if: matrix.id == 'validacion'
+        shell: bash
         run: |
           for file in src/*.js public/*.js; do
             node --check "$file"
+            echo "OK $file" | tee -a evidencias/ci/validacion.txt
           done
 
-      - name: Pruebas de integración
-        shell: bash
-        run: |
-          set -o pipefail
-          npm run test:integration 2>&1 | tee evidencias/ci/integracion.txt
-
-      - name: Contratos consumidor y proveedor
-        shell: bash
-        run: |
-          set -o pipefail
-          npm run test:contract 2>&1 | tee evidencias/ci/contratos.txt
-
       - name: Instalar Chromium
+        if: matrix.id == 'ui'
         run: npx playwright install --with-deps chromium
 
-      - name: Pruebas UI con Playwright
+      - name: Ejecutar suite de pruebas
+        if: matrix.script != ''
         shell: bash
+        env:
+          TEST_SCRIPT: ${{ matrix.script }}
+          SUITE_ID: ${{ matrix.id }}
         run: |
           set -o pipefail
-          npm run test:ui 2>&1 | tee evidencias/ci/playwright.txt
+          npm run "$TEST_SCRIPT" 2>&1 | tee "evidencias/ci/$SUITE_ID.txt"
 
       - name: Instalar k6
+        if: matrix.id == 'smoke'
         uses: grafana/setup-k6-action@v1
 
-      - name: Smoke de rendimiento y Quality Gate
+      - name: Ejecutar Smoke con inventario limpio
+        if: matrix.id == 'smoke'
         shell: bash
         env:
           K6_TEST_INVENTORY: 'true'
@@ -93,14 +109,32 @@ jobs:
           k6 run -e PROFILE=smoke -e "BASE_URL=$base_url" \
             performance/reserva360-final.js 2>&1 | tee evidencias/ci/k6-smoke.txt
 
-      - name: Publicar evidencias
+      - name: Publicar evidencias de la suite
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: reserva360-quality-evidence
+          name: reserva360-${{ matrix.id }}
           path: |
             evidencias/ci/
             pacts/*.json
             playwright-report/
             test-results/
           if-no-files-found: warn
+
+  quality-gate:
+    name: Quality Gate final
+    runs-on: ubuntu-latest
+    needs: suite
+    if: always()
+    env:
+      SUITES_RESULT: ${{ needs.suite.result }}
+
+    steps:
+      - name: Comprobar resultado de las suites
+        shell: bash
+        run: |
+          if [[ "$SUITES_RESULT" != success ]]; then
+            echo "Resultado de las suites: $SUITES_RESULT"
+            exit 1
+          fi
+          echo "Todas las suites obligatorias aprobaron."
