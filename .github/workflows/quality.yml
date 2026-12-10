@@ -1,0 +1,106 @@
+name: Reserva360 Quality Gates
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Validación y pruebas de Reserva360
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Preparar carpeta de evidencias
+        run: mkdir -p evidencias/ci
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Validar código de la aplicación
+        run: |
+          for file in src/*.js public/*.js; do
+            node --check "$file"
+          done
+
+      - name: Pruebas de integración
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:integration 2>&1 | tee evidencias/ci/integracion.txt
+
+      - name: Contratos consumidor y proveedor
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:contract 2>&1 | tee evidencias/ci/contratos.txt
+
+      - name: Instalar Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Pruebas UI con Playwright
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:ui 2>&1 | tee evidencias/ci/playwright.txt
+
+      - name: Instalar k6
+        uses: grafana/setup-k6-action@v1
+
+      - name: Smoke de rendimiento y Quality Gate
+        shell: bash
+        env:
+          K6_TEST_INVENTORY: 'true'
+        run: |
+          set -o pipefail
+
+          node src/dev.js > evidencias/ci/servidor-smoke.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true' EXIT
+
+          base_url=http://localhost:3000
+          ready=false
+          for attempt in {1..30}; do
+            if curl -fsS --max-time 2 "$base_url/api/inventory/rooms/K6-0/availability" >/dev/null 2>&1 \
+              && curl -fsS --max-time 2 "$base_url/api/bookings/bookings" >/dev/null 2>&1; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+
+          if [[ "$ready" != true ]]; then
+            cat evidencias/ci/servidor-smoke.log
+            echo "Reserva360 no quedó listo para ejecutar k6."
+            exit 1
+          fi
+
+          k6 run -e PROFILE=smoke -e "BASE_URL=$base_url" \
+            performance/reserva360-final.js 2>&1 | tee evidencias/ci/k6-smoke.txt
+
+      - name: Publicar evidencias
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reserva360-quality-evidence
+          path: |
+            evidencias/ci/
+            pacts/*.json
+            playwright-report/
+            test-results/
+          if-no-files-found: warn
