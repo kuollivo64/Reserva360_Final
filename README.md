@@ -1,79 +1,57 @@
-# Reserva360 – Aplicación base del proyecto final
+# Reserva360 · Proyecto final de QA Automation
 
-Aplicación académica funcional. El alumnado debe diseñar e implementar la estrategia y las suites de pruebas; no se incluyen pruebas automatizadas ni pipeline CI/CD.
+Reserva360 permite consultar habitaciones y registrar reservas. El Gateway y la interfaz usan el puerto 3000, Inventory el 4001 y Booking el 4002. Booking comprueba y actualiza Inventory antes de confirmar una reserva.
 
-## Arquitectura
-- Frontend + Gateway: `http://localhost:3000`
-- Inventory API: `http://localhost:4001`
-- Booking API: `http://localhost:4002`
-- Booking API consume Inventory API para comprobar y reservar la habitación.
-- Gateway enruta las llamadas del navegador a los dos servicios.
+## Instalación y arranque
 
-## Requisitos
-- Node.js 20 o superior
-- npm
+Requisitos: Node.js 24, npm y k6 instalado por separado para las pruebas de rendimiento.
 
-## Ejecución
-```bash
-npm install
+```powershell
+npm ci
+npx playwright install chromium
 npm start
 ```
-Abrir http://localhost:3000
 
-El comando inicia los tres procesos. Detener con Ctrl+C.
+Abre http://localhost:3000. Detén el servidor con Ctrl+C para volver al inventario inicial o para ejecutar Playwright, que arranca su propia instancia.
 
-## Endpoints
+## Pruebas
 
-### Inventory API (puerto 4001)
-| Método | Endpoint | Comportamiento |
-|---|---|---|
-| GET | `/health` | Estado del servicio |
-| GET | `/rooms` | Lista habitaciones |
-| GET | `/rooms/:id` | Detalle; 404 si no existe |
-| GET | `/rooms/:id/availability` | Disponibilidad |
-| POST | `/rooms/:id/reserve` | Marca habitación como no disponible; 409 si ya no está disponible |
-
-### Booking API (puerto 4002)
-| Método | Endpoint | Comportamiento |
-|---|---|---|
-| GET | `/health` | Estado del servicio |
-| GET | `/bookings` | Lista reservas |
-| POST | `/bookings` | Valida datos, consulta Inventory y solicita reservar |
-
-Ejemplo de creación:
-```json
-{
-  "customerName": "Ana Pérez",
-  "roomId": "R101",
-  "nights": 2
-}
+```powershell
+npm run test:integration
+npm run test:contract
+npm run test:ui
+npx playwright show-report
 ```
-Respuesta exitosa: HTTP 201 con `data` y una reserva `CONFIRMED`.
-Errores esperados: HTTP 400 `VALIDATION_ERROR`; HTTP 404 `ROOM_NOT_FOUND`; HTTP 409 `ROOM_UNAVAILABLE`; HTTP 503 `INVENTORY_SERVICE_UNAVAILABLE`.
 
-### Gateway (puerto 3000)
-- `GET /api/inventory/rooms`
-- `GET /api/inventory/rooms/:id`
-- `GET /api/inventory/rooms/:id/availability`
-- `POST /api/inventory/rooms/:id/reserve`
-- `GET /api/bookings/bookings`
-- `POST /api/bookings/bookings`
-- `GET /api/health`
+| Suite | Cobertura |
+|---|---|
+| Integración | 6 casos, incluido el intento concurrente sobre R101 |
+| Contrato | 5 interacciones Booking–Inventory, verificadas contra Inventory real |
+| UI | 5 flujos en Chromium |
 
-## Datos iniciales
-- R101 – Suite Andina – disponible
-- R102 – Habitación Ejecutiva – disponible
-- R103 – Habitación Familiar – no disponible
+## Rendimiento
 
-Los datos son en memoria y se reinician al reiniciar los procesos. La aplicación es una base de laboratorio, no un sistema productivo.
+En una terminal, inicia la aplicación con inventario de prueba:
 
-## Responsabilidad del equipo
-El equipo debe crear desde cero:
-1. Test Strategy.
-2. Al menos 5 pruebas de integración.
-3. Al menos 5 pruebas de contrato entre Booking API e Inventory API.
-4. Al menos 5 pruebas UI.
-5. Suite de rendimiento k6 con escenarios, thresholds e informe.
-6. Pipeline CI/CD con Quality Gates y evidencias.
+```powershell
+$env:K6_TEST_INVENTORY = 'true'
+npm start
+```
 
-Se permite usar Playwright, Pact, Jest/Vitest, Supertest, k6 y GitHub Actions, u otras herramientas justificadas.
+En otra terminal ejecuta un perfil por vez. Reinicia la aplicación antes de cada comando para restablecer las habitaciones.
+
+```powershell
+k6 run -e PROFILE=smoke .\performance\reserva360-final.js
+k6 run -e PROFILE=load .\performance\reserva360-final.js
+k6 run -e PROFILE=stress .\performance\reserva360-final.js
+k6 run -e PROFILE=spike .\performance\reserva360-final.js
+```
+
+Al terminar, detén el servicio y ejecuta `Remove-Item Env:K6_TEST_INVENTORY` en su terminal para volver a usar el inventario normal.
+
+## CI y documentación
+
+`.github/workflows/quality.yml` se ejecuta en pull requests hacia `main`, en pushes a `main` y manualmente. Valida el código, ejecuta integración, contratos, UI y Smoke, publica evidencias por job y consolida el estado en **Quality Gate final**.
+
+- [Test Strategy](docs/Test-Strategy-Reserva360.md)
+- [Informe de rendimiento](docs/Informe-k6-Reserva360.md)
